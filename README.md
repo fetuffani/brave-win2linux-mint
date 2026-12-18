@@ -1,95 +1,99 @@
-# brave-win2linux
+# brave-win2linux-mint
 
-Migrate a **Brave browser profile from Windows to Brave Origin on Linux** — including
-the parts most tools drop: **cookies, sessions, saved passwords and form data**,
-re-encrypted so you stay logged in and your open tabs come back.
+Migrate a **Brave profile from Windows to Brave Origin on Linux Mint**: bookmarks, history,
+cookies (you stay signed in), open tabs, extensions and their data.
 
-## What it does
+## Credit
 
-Copies a Brave profile (bookmarks, history, extensions, settings, Local Storage) and
-**re-encrypts the secrets** from Windows' format to Linux's:
+All the migration code (`brave_migrate/` and `windows/`) was written by
+**[davidedg/brave-win2linux](https://github.com/davidedg/brave-win2linux)** and is MIT licensed
+(see [LICENSE](LICENSE) and [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)).
+This repository is a standalone copy (not a fork) that keeps the original commit history.
+The author's documentation is in [README.original.md](README.original.md).
 
-- Windows: **App-Bound Encryption** (`v20`, AES-256-GCM) and legacy **DPAPI** (`v10`).
-- Linux (Brave Origin): `v11`, AES-128-CBC with a key stored in your keyring.
+Added here: [`brave-migrate.sh`](brave-migrate.sh), a one-command runner for Linux Mint, and this guide.
 
-It does not log you out: cookies and sessions are carried over, so sites stay signed in
-and Brave restores your windows and tabs.
+## What `brave-migrate.sh` does
 
-## Requirements
+1. Installs Brave Origin and the dependencies.
+2. Uses the tool sitting next to it (or clones this repository).
+3. Remounts already mounted NTFS partitions read-only and opens Brave Origin once.
+4. Opens the migration wizard, with a progress bar in the terminal.
+5. Fixes the extensions, verifies the result (below) and starts Brave only if every check passes.
 
-On Linux, where you run the migrator:
+## Verification
 
-- Python 3 with **cryptography** — `dnf install python3-cryptography`
-- a keyring backend: **KWallet** (`python3-dbus`) or the freedesktop/GNOME
-  **Secret Service** (`python3-secretstorage`)
-- **kdialog** for the guided GUI — `dnf install kdialog` (works on GNOME too; just
-  install the package)
-- *offline key path only:* **impacket** + **pycryptodomex** —
-  `dnf install python3-impacket python3-pycryptodomex`
+Before Brave is started for the first time, the script compares the migrated profile with the source:
 
-On Windows, only if you export the key there (see below): Python 3 with **comtypes**.
-See [windows/README.md](windows/README.md).
+| Check | Passes when |
+|---|---|
+| Cookies and saved passwords | same row count, and every Windows secret decrypts with the Linux key |
+| Bookmarks and history | same counts |
+| Open tabs | all session files present, same size |
+| Extensions | all paths resolve and all files are present, same size |
+| Extension background code | `Service Worker` database and `ScriptCache` complete |
+| Extension settings and data | local and sync storage and extension IndexedDB complete |
 
-## The Windows encryption key
+It does not test behaviour inside the browser: still check that your sites are signed in and that
+your extensions open.
 
-Since v20, Brave's secrets can only be decrypted with a key that, on Windows, only
-Brave's elevation service can unwrap. You provide that key in one of two ways:
+Workarounds for problems seen on Mint 27 (Cinnamon) with Brave 159:
 
-1. **Export it on Windows** (while that PC is in use) with the scripts in
-   [windows/](windows/) → you get `brave_appbound_key.hex` (and, if present,
-   `brave_dpapi_key.hex`). Copy them to Linux.
-2. **Derive it offline** from the mounted Windows partition (dual boot), without booting
-   Windows — the migrator asks for your Windows **login password**, used only in memory
-   to unlock the on-disk keys and never stored. Needs impacket + pycryptodomex.
+| Problem observed | Workaround |
+|---|---|
+| Extension paths kept Windows `\` and Brave **deleted** the folders on start | Converts them to `/` and copies the extensions again |
+| Extension option pages opened broken (`ScriptCache` was not copied) | Copies `Service Worker/Database` and `ScriptCache` |
+| KWallet (pulled in by `kdialog`) was queried before the keyring | Uses the Secret Service only |
 
-## Usage
+The script applies these at run time. The original code is unchanged, so running
+`python3 -m brave_migrate` directly does **not** include them.
 
-Run it **as your user** (not root), with Brave Origin **closed**. Start Brave Origin once
-first, accept *"Proceed with Origin for free on Linux"*, then close it — this creates the
-destination profile and the keyring entry.
+## Step by step
 
-Guided (GUI):
+### 1. On Windows (before wiping it)
+
+Without the key exported here, **cookies and logins cannot be recovered later**.
+
+1. Install Python 3 (python.org) and run `py -m pip install comtypes`.
+2. Download this repository and **close Brave**.
+3. In PowerShell **as administrator**, signed in as your own user, inside the `windows` folder
+   (`E:` is the external drive):
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File brave-export-key.ps1 -OutDir E:\brave-keys
+   ```
+4. With Brave still closed, copy the profile:
+   ```cmd
+   robocopy "%LOCALAPPDATA%\BraveSoftware" "E:\BraveSoftware" /E /R:1 /W:1
+   ```
+5. Copy this repository to the drive too.
+
+Expected layout:
 
 ```
-python3 -m brave_migrate
+External drive/
+├── BraveSoftware/          copied profile
+├── brave-keys/           .hex key files
+├── brave-migrate.sh
+└── brave-win2linux/        (or the brave_migrate/ folder next to the script)
 ```
 
-It lists the Brave profiles found on mounted Windows partitions (or lets you point to a
-local copy), lets you pick a destination — an existing Brave Origin profile or a **new one
-it creates for you** — shows a preview of what will be migrated, then asks for the key.
+### 2. On Linux Mint
 
-Scripted (CLI): set `BRAVE_SRC` (or run outside a graphical session) to use environment
-variables instead of the wizard:
+In a desktop terminal, **without sudo**:
 
-```
-BRAVE_SRC=".../Users/<name>/AppData/Local/BraveSoftware/Brave-Browser/User Data" \
-BRAVE_KEY="$HOME/brave_appbound_key.hex" \
-python3 -m brave_migrate
+```bash
+bash "/media/$USER/DRIVE_NAME/brave-migrate.sh"    # live session: /run/media/mint/DRIVE_NAME/
 ```
 
-`--list` prints what it would find (sources, destinations, best match) and migrates
-nothing. Run `python3 -m brave_migrate --help` for all the variables.
+In the wizard, pick the profile on the drive and, for the key, `brave-keys/brave_appbound_key.hex`.
 
-## Safety
+## Warnings
 
-- **Reads the Windows partition, never writes to it.** A read-only mount is fine.
-- Key material and your password stay **in memory only**: nothing is copied to your home,
-  core dumps are disabled, and temporary registry hives live on tmpfs (mode 0600).
-- This migrates **your own** profile with **your own** password. It does not, and cannot,
-  recover a password you do not know — it migrates Brave, it does not break into it.
-- An existing destination profile is replaced only after a full re-encrypted copy is ready
-  (atomic swap), and the previous one is kept in a timestamped backup. Creating a new
-  profile overwrites nothing.
-
-## Acknowledgements
-
-The offline key-derivation path adapts
-**[rviach/chrome-offline-to-brave](https://github.com/rviach/chrome-offline-to-brave)**
-(MIT). The Chrome 137+ KSP (flag `0x03`) handling follows public research by SpecterOps
-(2025) and aabston (2026). See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
-
-"Brave" is a trademark of Brave Software, Inc. This is an independent, unofficial tool.
-
-## License
-
-MIT — see [LICENSE](LICENSE).
+- The profile plus the `.hex` files **give access to your accounts**. Never publish them; delete them afterwards.
+- **Brave Sync** is not migrated: keep your sync code.
+- Crypto wallets were not tested: keep your recovery phrase.
+- Protected settings (search engine, home page) may need to be set again.
+- Some extensions may ask for "Allow User Scripts" (Tampermonkey).
+- The verification was tested with a real migration on Mint 27; the latest script has not been run
+  end to end through the wizard, including the automatic Brave start.
+- Unofficial project, not affiliated with Brave Software. No warranty.
